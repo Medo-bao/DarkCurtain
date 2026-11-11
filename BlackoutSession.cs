@@ -97,7 +97,9 @@ internal sealed class BlackoutSession : IDisposable
 
     private void ReassertTopmost()
     {
-        foreach (BlackoutWindow overlay in _overlays.Values) overlay.ReassertTopmost();
+        bool needsRefresh = false;
+        foreach (BlackoutWindow overlay in _overlays.Values) needsRefresh |= !overlay.ReassertTopmost();
+        if (needsRefresh) RequestLayoutRefresh();
     }
 
     public void RequestLayoutRefresh()
@@ -133,7 +135,7 @@ internal sealed class BlackoutSession : IDisposable
         {
             foreach (BlackoutDisplay display in displays)
             {
-                if (!_overlays.TryGetValue(display.DeviceName, out BlackoutWindow? overlay))
+                if (!_overlays.TryGetValue(display.DeviceName, out BlackoutWindow? overlay) || overlay.Handle == IntPtr.Zero)
                 {
                     overlay = new BlackoutWindow(display.Bounds, _doubleClickToUnblank, RequestDismiss, RequestLayoutRefresh);
                     created.Add(overlay);
@@ -150,7 +152,7 @@ internal sealed class BlackoutSession : IDisposable
         }
 
         foreach ((string device, BlackoutWindow overlay) in _overlays)
-            if (!next.ContainsKey(device)) overlay.Dispose();
+            if (next.GetValueOrDefault(device) != overlay) overlay.Dispose();
         _overlays = next;
     }
 

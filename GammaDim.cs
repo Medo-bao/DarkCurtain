@@ -5,19 +5,20 @@ namespace ScreenBlank;
 
 internal sealed class GammaDim
 {
+    private const byte DimmedBrightness = 1;
     private readonly List<DisplayRamp> _displays = [];
-    private readonly List<byte> _originalBrightness = [];
-    private readonly Func<IReadOnlyList<byte>> _readBrightness;
-    private readonly Action<byte, CancellationToken> _setBacklight;
-    private readonly Action<IReadOnlyList<byte>> _restoreBacklight;
+    private readonly Dictionary<string, byte> _originalBrightness = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Func<IReadOnlyDictionary<string, byte>> _readBrightness;
+    private readonly Action<IReadOnlyDictionary<string, byte>, Dictionary<string, byte>, CancellationToken> _dimBacklight;
+    private readonly Action<Dictionary<string, byte>> _restoreBacklight;
     private bool _dimmed;
 
-    public GammaDim(Func<IReadOnlyList<byte>>? readBrightness = null,
-        Action<byte, CancellationToken>? setBacklight = null,
-        Action<IReadOnlyList<byte>>? restoreBacklight = null)
+    public GammaDim(Func<IReadOnlyDictionary<string, byte>>? readBrightness = null,
+        Action<IReadOnlyDictionary<string, byte>, Dictionary<string, byte>, CancellationToken>? dimBacklight = null,
+        Action<Dictionary<string, byte>>? restoreBacklight = null)
     {
         _readBrightness = readBrightness ?? ReadBrightness;
-        _setBacklight = setBacklight ?? SetBacklightBrightness;
+        _dimBacklight = dimBacklight ?? DimBrightness;
         _restoreBacklight = restoreBacklight ?? RestoreBrightness;
     }
 
@@ -55,6 +56,7 @@ internal sealed class GammaDim
         {
             display.RestoreOriginal();
         }
+        _displays.Clear();
         if (_originalBrightness.Count > 0) _restoreBacklight(_originalBrightness);
         _originalBrightness.Clear();
         _dimmed = false;
@@ -63,112 +65,93 @@ internal sealed class GammaDim
     internal void CaptureAndDimBacklight(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        IReadOnlyList<byte> captured;
+        IReadOnlyDictionary<string, byte> captured;
         try { captured = _readBrightness(); }
         catch (OperationCanceledException) { throw; }
         catch { return; }
         // Never dim a backlight whose original brightness could not be saved.
         if (captured.Count == 0) return;
         cancellationToken.ThrowIfCancellationRequested();
-        _originalBrightness.Clear();
-        _originalBrightness.AddRange(captured);
-        _dimmed = true;
-        _setBacklight(1, cancellationToken);
+        try { _dimBacklight(captured, _originalBrightness, cancellationToken); }
+        finally { _dimmed |= _originalBrightness.Count > 0; }
     }
 
-    private static IReadOnlyList<byte> ReadBrightness()
+    private static IReadOnlyDictionary<string, byte> ReadBrightness()
     {
-        List<byte> brightnessValues = [];
-        try
+        Dictionary<string, byte> values = new(StringComparer.OrdinalIgnoreCase);
+        foreach (ManagementObject monitor in QueryMonitors("SELECT InstanceName, CurrentBrightness FROM WmiMonitorBrightness WHERE Active = TRUE"))
         {
-            using ManagementObjectSearcher searcher = new(
-                new ManagementScope(@"\\.\root\wmi"),
-                new WqlObjectQuery("SELECT * FROM WmiMonitorBrightness"));
-            foreach (ManagementObject obj in searcher.Get())
-            {
-                using (obj)
-                {
-                    object raw = obj["CurrentBrightness"];
-                    if (ushort.TryParse(raw?.ToString(), out ushort brightness))
-                    {
-                        byte value = (byte)Math.Min(100, (int)brightness);
-                        brightnessValues.Add(value);
-                    }
-                }
-            }
+            if (monitor["InstanceName"] is string { Length: > 0 } name && monitor["CurrentBrightness"] is byte brightness)
+                values[name] = brightness;
         }
-        catch (Exception)
-        {
-            brightnessValues.Clear();
-        }
-        return brightnessValues;
+        return values;
     }
 
-    private void SetBacklightBrightness(byte level, CancellationToken cancellationToken)
+    private static void DimBrightness(IReadOnlyDictionary<string, byte> captured, Dictionary<string, byte> pendingRestore,
+        CancellationToken cancellationToken)
     {
         try
         {
-            using ManagementObjectSearcher searcher = new(
-                new ManagementScope(@"\\.\root\wmi"),
-                new WqlObjectQuery("SELECT * FROM WmiMonitorBrightnessMethods"));
-            foreach (ManagementObject obj in searcher.Get())
+            foreach (ManagementObject monitor in QueryMonitors("SELECT * FROM WmiMonitorBrightnessMethods WHERE Active = TRUE"))
             {
-                using (obj)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    using ManagementBaseObject? parameters = obj.GetMethodParameters("WmiSetBrightness");
-                    if (parameters is null)
-                    {
-                        continue;
-                    }
-                    parameters["Brightness"] = level;
-                    parameters["Timeout"] = 1;
-                    cancellationToken.ThrowIfCancellationRequested();
-                    _ = obj.InvokeMethod("WmiSetBrightness", parameters, null);
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (monitor["InstanceName"] is not string name || !captured.TryGetValue(name, out byte original) || original == DimmedBrightness)
+                    continue;
+
+                using ManagementBaseObject? parameters = monitor.GetMethodParameters("WmiSetBrightness");
+                if (parameters is null) continue;
+
+                cancellationToken.ThrowIfCancellationRequested();
+                // A provider can lose the reply after the driver has received the write.
+                pendingRestore[name] = original;
+                if (SetBrightness(monitor, parameters, DimmedBrightness) is > 0) pendingRestore.Remove(name);
             }
         }
-        catch (Exception)
-        {
-        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception) { }
     }
 
-    private static void RestoreBrightness(IReadOnlyList<byte> originalBrightness)
+    private static void RestoreBrightness(Dictionary<string, byte> pendingRestore)
     {
-        if (originalBrightness.Count == 0)
+        Exception? failure = null;
+        foreach (ManagementObject monitor in QueryMonitors("SELECT * FROM WmiMonitorBrightnessMethods"))
         {
-            return;
+            if (monitor["InstanceName"] is not string name || !pendingRestore.TryGetValue(name, out byte original))
+                continue;
+            try
+            {
+                using ManagementBaseObject? parameters = monitor.GetMethodParameters("WmiSetBrightness");
+                if (parameters is null || SetBrightness(monitor, parameters, original) != 0) continue;
+                pendingRestore.Remove(name);
+                if (pendingRestore.Count == 0) return;
+            }
+            catch (ManagementException error) { failure ??= error; }
+            catch (COMException error) { failure ??= error; }
         }
+        if (pendingRestore.Count > 0) throw new InvalidOperationException("未能恢复已调暗显示器的亮度。", failure);
+    }
 
-        using ManagementObjectSearcher searcher = new(
-            new ManagementScope(@"\\.\root\wmi"),
-            new WqlObjectQuery("SELECT * FROM WmiMonitorBrightnessMethods"));
+    private static IEnumerable<ManagementObject> QueryMonitors(string query)
+    {
+        using ManagementObjectSearcher searcher = new(new ManagementScope(@"\\.\root\wmi"), new WqlObjectQuery(query));
         using ManagementObjectCollection monitors = searcher.Get();
-        int index = 0;
-        foreach (ManagementObject obj in monitors)
+        foreach (ManagementObject monitor in monitors)
         {
-            using (obj)
-            {
-                if (index >= originalBrightness.Count) break;
-                byte original = originalBrightness[index];
-                using ManagementBaseObject? parameters = obj.GetMethodParameters("WmiSetBrightness");
-                if (parameters is null) throw new InvalidOperationException("显示器没有提供亮度恢复方法");
-                parameters["Brightness"] = original;
-                parameters["Timeout"] = 1;
-                _ = obj.InvokeMethod("WmiSetBrightness", parameters, null);
-                index++;
-            }
+            using (monitor) yield return monitor;
         }
-        if (index < originalBrightness.Count) throw new InvalidOperationException("未能恢复已保存的显示器亮度");
+    }
+
+    private static uint? SetBrightness(ManagementObject monitor, ManagementBaseObject parameters, byte level)
+    {
+        parameters["Brightness"] = level;
+        parameters["Timeout"] = 1u;
+        using ManagementBaseObject? result = monitor.InvokeMethod("WmiSetBrightness", parameters, null);
+        return result?["ReturnValue"] is uint status ? status : null;
     }
 
     private void EnumerateDisplays()
     {
-        if (_displays.Count > 0)
-        {
-            return;
-        }
-
+        _displays.Clear();
         for (uint index = 0; ; index++)
         {
             NativeMethods.DISPLAY_DEVICE device = new() { cb = (uint)Marshal.SizeOf<NativeMethods.DISPLAY_DEVICE>() };
