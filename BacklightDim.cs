@@ -4,17 +4,15 @@ using System.Management;
 
 namespace ScreenBlank;
 
-internal sealed class GammaDim
+internal sealed class BacklightDim
 {
     private const byte DimmedBrightness = 1;
-    private readonly List<DisplayRamp> _displays = [];
     private readonly Dictionary<string, byte> _originalBrightness = new(StringComparer.OrdinalIgnoreCase);
     private readonly Func<IReadOnlyDictionary<string, byte>> _readBrightness;
     private readonly Action<IReadOnlyDictionary<string, byte>, Dictionary<string, byte>, CancellationToken> _dimBacklight;
     private readonly Action<Dictionary<string, byte>> _restoreBacklight;
-    private bool _dimmed;
 
-    public GammaDim(Func<IReadOnlyDictionary<string, byte>>? readBrightness = null,
+    public BacklightDim(Func<IReadOnlyDictionary<string, byte>>? readBrightness = null,
         Action<IReadOnlyDictionary<string, byte>, Dictionary<string, byte>, CancellationToken>? dimBacklight = null,
         Action<Dictionary<string, byte>>? restoreBacklight = null)
     {
@@ -25,56 +23,31 @@ internal sealed class GammaDim
 
     public void Apply(CancellationToken cancellationToken = default)
     {
-        // Keep a failed restoration's original values until it has actually completed.
-        if (_dimmed) Restore();
-        EnumerateDisplays();
-        if (_displays.Count == 0)
-        {
-            return;
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        // An unavailable panel keeps its original value while the other panels can still dim.
+        try { Restore(); }
+        catch (InvalidOperationException) { }
 
-        foreach (DisplayRamp display in _displays)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (display.SaveOriginal())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _dimmed = true;
-                display.ApplyDark();
-            }
-        }
-        CaptureAndDimBacklight(cancellationToken);
-    }
-
-    public void Restore()
-    {
-        if (!_dimmed)
-        {
-            return;
-        }
-
-        foreach (DisplayRamp display in _displays)
-        {
-            display.RestoreOriginal();
-        }
-        _displays.Clear();
-        if (_originalBrightness.Count > 0) _restoreBacklight(_originalBrightness);
-        _originalBrightness.Clear();
-        _dimmed = false;
-    }
-
-    internal void CaptureAndDimBacklight(CancellationToken cancellationToken = default)
-    {
         cancellationToken.ThrowIfCancellationRequested();
         IReadOnlyDictionary<string, byte> captured;
         try { captured = _readBrightness(); }
         catch (OperationCanceledException) { throw; }
         catch { return; }
-        // Never dim a backlight whose original brightness could not be saved.
+        if (_originalBrightness.Count > 0)
+        {
+            captured = captured.Where(panel => !_originalBrightness.ContainsKey(panel.Key))
+                .ToDictionary(panel => panel.Key, panel => panel.Value, StringComparer.OrdinalIgnoreCase);
+        }
         if (captured.Count == 0) return;
         cancellationToken.ThrowIfCancellationRequested();
-        try { _dimBacklight(captured, _originalBrightness, cancellationToken); }
-        finally { _dimmed |= _originalBrightness.Count > 0; }
+        _dimBacklight(captured, _originalBrightness, cancellationToken);
+    }
+
+    public void Restore()
+    {
+        if (_originalBrightness.Count == 0) return;
+        _restoreBacklight(_originalBrightness);
+        _originalBrightness.Clear();
     }
 
     private static IReadOnlyDictionary<string, byte> ReadBrightness()
@@ -96,16 +69,20 @@ internal sealed class GammaDim
             foreach (ManagementObject monitor in QueryMonitors("SELECT * FROM WmiMonitorBrightnessMethods WHERE Active = TRUE"))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (monitor["InstanceName"] is not string name || !captured.TryGetValue(name, out byte original) || original == DimmedBrightness)
-                    continue;
+                try
+                {
+                    if (monitor["InstanceName"] is not string name || !captured.TryGetValue(name, out byte original) || original == DimmedBrightness)
+                        continue;
 
-                using ManagementBaseObject? parameters = monitor.GetMethodParameters("WmiSetBrightness");
-                if (parameters is null) continue;
+                    using ManagementBaseObject? parameters = monitor.GetMethodParameters("WmiSetBrightness");
+                    if (parameters is null) continue;
 
-                cancellationToken.ThrowIfCancellationRequested();
-                // A provider can lose the reply after the driver has received the write.
-                pendingRestore[name] = original;
-                if (SetBrightness(monitor, parameters, DimmedBrightness) is > 0) pendingRestore.Remove(name);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    // A provider can lose the reply after the driver has received the write.
+                    pendingRestore[name] = original;
+                    if (SetBrightness(monitor, parameters, DimmedBrightness) is > 0) pendingRestore.Remove(name);
+                }
+                catch (Exception error) when (error is ManagementException or COMException or UnauthorizedAccessException) { }
             }
         }
         catch (OperationCanceledException) { throw; }
@@ -181,115 +158,5 @@ internal sealed class GammaDim
         parameters["Timeout"] = 1u;
         using ManagementBaseObject? result = monitor.InvokeMethod("WmiSetBrightness", parameters, null);
         return result?["ReturnValue"] is uint status ? status : null;
-    }
-
-    private void EnumerateDisplays()
-    {
-        _displays.Clear();
-        for (uint index = 0; ; index++)
-        {
-            NativeMethods.DISPLAY_DEVICE device = new() { cb = (uint)Marshal.SizeOf<NativeMethods.DISPLAY_DEVICE>() };
-            if (!NativeMethods.EnumDisplayDevices(null, index, ref device, 0))
-            {
-                break;
-            }
-
-            if (device.StateFlags.HasFlag(NativeMethods.DisplayDeviceStateFlags.AttachedToDesktop))
-            {
-                _displays.Add(new DisplayRamp(device.DeviceName));
-            }
-        }
-    }
-}
-
-internal sealed class DisplayRamp
-{
-    private const ushort DarkValue = 2;
-    private readonly string _deviceName;
-    private readonly ushort[] _original = new ushort[3 * 256];
-    private bool _originalCaptured;
-
-    public DisplayRamp(string deviceName)
-    {
-        _deviceName = deviceName;
-    }
-
-    public bool SaveOriginal()
-    {
-        using DisplayContext context = new(_deviceName);
-        if (!context.IsValid)
-        {
-            return false;
-        }
-
-        bool ok = NativeMethods.GetDeviceGammaRamp(context.Handle, _original);
-        _originalCaptured = ok;
-        return ok;
-    }
-
-    public void ApplyDark()
-    {
-        using DisplayContext context = new(_deviceName);
-        if (!context.IsValid)
-        {
-            return;
-        }
-
-        ushort[] dark = new ushort[3 * 256];
-        for (int i = 0; i < dark.Length; i++)
-        {
-            dark[i] = DarkValue;
-        }
-        SetRamp(context.Handle, dark);
-    }
-
-    public void RestoreOriginal()
-    {
-        if (!_originalCaptured)
-        {
-            return;
-        }
-
-        using DisplayContext context = new(_deviceName);
-        if (!context.IsValid)
-        {
-            return;
-        }
-
-        SetRamp(context.Handle, _original);
-    }
-
-    private void SetRamp(IntPtr hdc, ushort[] ramp)
-    {
-        GCHandle handle = GCHandle.Alloc(ramp, GCHandleType.Pinned);
-        try
-        {
-            _ = NativeMethods.SetDeviceGammaRamp(hdc, handle.AddrOfPinnedObject());
-        }
-        finally
-        {
-            handle.Free();
-        }
-    }
-}
-
-internal sealed class DisplayContext : IDisposable
-{
-    private readonly IntPtr _hdc;
-
-    public DisplayContext(string deviceName)
-    {
-        _hdc = NativeMethods.CreateDC(deviceName, deviceName, null, IntPtr.Zero);
-    }
-
-    public IntPtr Handle => _hdc;
-    public bool IsValid => _hdc != IntPtr.Zero;
-
-    public void Dispose()
-    {
-        if (_hdc != IntPtr.Zero)
-        {
-            _ = NativeMethods.DeleteDC(_hdc);
-        }
     }
 }

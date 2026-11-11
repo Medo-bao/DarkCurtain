@@ -96,9 +96,6 @@ internal static partial class NativeMethods
     internal static extern IntPtr CreateCompatibleDC(IntPtr hdc);
 
     [DllImport("gdi32.dll")]
-    internal static extern bool DeleteDC(IntPtr hdc);
-
-    [DllImport("gdi32.dll")]
     internal static extern IntPtr SelectObject(IntPtr hdc, IntPtr hObject);
 
     [DllImport("gdi32.dll")]
@@ -115,45 +112,6 @@ internal static partial class NativeMethods
 
     [DllImport("user32.dll")]
     internal static extern bool InvalidateRect(IntPtr hWnd, IntPtr lpRect, bool bErase);
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    internal struct DISPLAY_DEVICE
-    {
-        public uint cb;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string DeviceName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-        public string DeviceString;
-        public DisplayDeviceStateFlags StateFlags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-        public string DeviceID;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-        public string DeviceKey;
-    }
-
-    [Flags]
-    internal enum DisplayDeviceStateFlags
-    {
-        AttachedToDesktop = 0x00000001,
-        PrimaryDevice = 0x00000004,
-    }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    internal static extern bool EnumDisplayDevices(
-        string? lpDevice,
-        uint iDevNum,
-        ref DISPLAY_DEVICE lpDisplayDevice,
-        uint dwFlags);
-
-    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
-    internal static extern bool GetDeviceGammaRamp(IntPtr hdc, ushort[] lpRamp);
-
-    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
-    internal static extern bool SetDeviceGammaRamp(IntPtr hdc, IntPtr lpRamp);
-
-    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
-    internal static extern IntPtr CreateDC(string lpszDriver, string lpszDevice, string? lpszOutput, IntPtr lpInitData);
-
 
     internal static void SetDisplayPower(int powerState)
     {

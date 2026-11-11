@@ -11,8 +11,11 @@ internal static partial class NativeMethods
     internal const int WM_DPICHANGED = 0x02E0;
     internal const int WM_PAINT = 0x000F;
     internal const int WM_ERASEBKGND = 0x0014;
+    internal const int WM_CANCELMODE = 0x001F;
+    internal const int WM_LBUTTONDOWN = 0x0201;
     internal const int WM_LBUTTONUP = 0x0202;
     internal const int WM_LBUTTONDBLCLK = 0x0203;
+    internal const int WM_CAPTURECHANGED = 0x0215;
     internal const int CS_DBLCLKS = 0x0008;
     internal const int WS_POPUP = unchecked((int)0x80000000);
     internal const int WS_EX_TOPMOST = 0x00000008;

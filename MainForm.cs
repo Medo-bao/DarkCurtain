@@ -28,7 +28,7 @@ internal sealed class MainForm : Form
     private readonly Action<int> _setDisplayPower;
     private bool _monitorPowerBlanked;
     private bool _hotkeyRegistered;
-    private bool _waitingForRestore;
+    private bool _waitingForExit;
     private bool _restoreWaitFinished;
     private bool _exiting;
     private bool _cleanupDone;
@@ -44,7 +44,7 @@ internal sealed class MainForm : Form
     {
         _settings = settings;
         _memoryCleaner = memoryCleaner ?? new MemoryCleaner();
-        GammaDim dimming = new();
+        BacklightDim dimming = new();
         _blackout = new BlackoutSession(this, applyBrightness ?? dimming.Apply, restoreBrightness ?? dimming.Restore,
             Unblank, message =>
             {
@@ -406,14 +406,19 @@ internal sealed class MainForm : Form
         {
             _exiting = true;
             if (IsBlanked) Unblank();
-            // Let the message loop run while WMI/drivers restore the display.
-            if (!_restoreWaitFinished && !_blackout.Restoration.IsCompleted && e.CloseReason != CloseReason.WindowsShutDown)
+            bool waitForDisplay = !_restoreWaitFinished && !_blackout.Restoration.IsCompleted;
+            Task pendingSchedule = _shutdown.PendingUpdate;
+            if (e.CloseReason != CloseReason.WindowsShutDown && (waitForDisplay || !pendingSchedule.IsCompleted))
             {
                 e.Cancel = true;
-                if (_waitingForRestore) return;
-                _waitingForRestore = true;
-                try { await WaitForDisplayRestoreAsync(); }
-                finally { _waitingForRestore = false; }
+                if (_waitingForExit) return;
+                _waitingForExit = true;
+                try
+                {
+                    if (waitForDisplay) await WaitForDisplayRestoreAsync();
+                    await pendingSchedule;
+                }
+                finally { _waitingForExit = false; }
                 _restoreWaitFinished = true;
                 if (!IsDisposed) Close();
                 return;

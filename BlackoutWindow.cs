@@ -72,6 +72,11 @@ internal sealed class BlackoutWindow : NativeWindow, IDisposable
             case NativeMethods.WM_DPICHANGED:
                 _requestLayoutRefresh();
                 break;
+            case NativeMethods.WM_LBUTTONDOWN:
+            case NativeMethods.WM_CANCELMODE:
+            case NativeMethods.WM_CAPTURECHANGED:
+                _dismissOnButtonUp = false;
+                break;
             case NativeMethods.WM_LBUTTONDBLCLK when _doubleClickToUnblank:
                 _dismissOnButtonUp = true;
                 message.Result = IntPtr.Zero;

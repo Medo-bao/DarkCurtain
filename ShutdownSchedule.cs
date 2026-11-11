@@ -13,6 +13,7 @@ internal sealed class ShutdownSchedule
     public DateTimeOffset? DueAt { get; private set; }
     public bool IsExecuting { get; private set; }
     public string? Error { get; private set; }
+    public Task PendingUpdate { get; private set; } = Task.CompletedTask;
 
     public ShutdownSchedule(Func<Task> shutdown, Func<DateTimeOffset>? now = null,
         Func<ProcessStartInfo, Task>? runCommand = null, DateTimeOffset? windowsDueAt = null)
@@ -45,14 +46,11 @@ internal sealed class ShutdownSchedule
         Changed?.Invoke();
     }
 
-    public async Task ScheduleAsync(int minutes, bool useWindowsCommand)
+    public Task ScheduleAsync(int minutes, bool useWindowsCommand)
     {
-        if (minutes is < 1 or > 1440) throw new ArgumentOutOfRangeException(nameof(minutes));
-        if (IsExecuting) return;
-        IsExecuting = true;
-        Error = null;
-        Changed?.Invoke();
-        try
+        if (minutes is < 1 or > 1440) return Task.FromException(new ArgumentOutOfRangeException(nameof(minutes)));
+        if (IsExecuting) return Task.CompletedTask;
+        return UpdateAsync(async () =>
         {
             if (UsesWindowsCommand)
             {
@@ -65,25 +63,38 @@ internal sealed class ShutdownSchedule
                 await _runCommand(CreateShutdownCommand(checked(minutes * 60)));
             DueAt = due;
             UsesWindowsCommand = useWindowsCommand;
-        }
-        catch (Exception ex) { Error = ex.Message; }
-        finally { IsExecuting = false; Changed?.Invoke(); }
+        });
     }
 
-    public async Task CancelAsync()
+    public Task CancelAsync()
     {
-        if (IsExecuting) return;
-        IsExecuting = true;
-        Error = null;
-        Changed?.Invoke();
-        try
+        if (IsExecuting) return Task.CompletedTask;
+        return UpdateAsync(async () =>
         {
             if (UsesWindowsCommand) await AbortWindowsAsync();
             DueAt = null;
             UsesWindowsCommand = false;
+        });
+    }
+
+    private async Task UpdateAsync(Func<Task> update)
+    {
+        TaskCompletionSource completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        PendingUpdate = completed.Task;
+        IsExecuting = true;
+        Error = null;
+        try
+        {
+            Changed?.Invoke();
+            await update();
         }
         catch (Exception ex) { Error = ex.Message; }
-        finally { IsExecuting = false; Changed?.Invoke(); }
+        finally
+        {
+            IsExecuting = false;
+            try { Changed?.Invoke(); }
+            finally { completed.SetResult(); }
+        }
     }
 
     private async Task AbortWindowsAsync()
