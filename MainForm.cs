@@ -300,7 +300,7 @@ internal sealed class MainForm : Form
     private void Blank()
     {
         bool monitorPowerOff = _settings.MonitorPowerOff;
-        if (IsBlanked || (!monitorPowerOff && !_blackout.Restoration.IsCompleted) || _shutdown.IsExecuting || _exiting)
+        if (IsBlanked || _shutdown.IsExecuting || _exiting)
         {
             return;
         }

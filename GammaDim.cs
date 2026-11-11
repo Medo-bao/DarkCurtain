@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Management;
 
@@ -114,20 +115,53 @@ internal sealed class GammaDim
     private static void RestoreBrightness(Dictionary<string, byte> pendingRestore)
     {
         Exception? failure = null;
-        foreach (ManagementObject monitor in QueryMonitors("SELECT * FROM WmiMonitorBrightnessMethods"))
+        bool waitForReadback = false;
+        try
         {
-            if (monitor["InstanceName"] is not string name || !pendingRestore.TryGetValue(name, out byte original))
-                continue;
-            try
+            foreach (ManagementObject monitor in QueryMonitors("SELECT * FROM WmiMonitorBrightnessMethods"))
             {
-                using ManagementBaseObject? parameters = monitor.GetMethodParameters("WmiSetBrightness");
-                if (parameters is null || SetBrightness(monitor, parameters, original) != 0) continue;
-                pendingRestore.Remove(name);
-                if (pendingRestore.Count == 0) return;
+                if (monitor["InstanceName"] is not string name || !pendingRestore.TryGetValue(name, out byte original))
+                    continue;
+                try
+                {
+                    using ManagementBaseObject? parameters = monitor.GetMethodParameters("WmiSetBrightness");
+                    if (parameters is null) continue;
+                    uint? status = SetBrightness(monitor, parameters, original);
+                    waitForReadback |= status is null;
+                    if (status != 0) continue;
+                    pendingRestore.Remove(name);
+                    if (pendingRestore.Count == 0) return;
+                }
+                catch (Exception error) when (error is ManagementException or COMException or UnauthorizedAccessException)
+                {
+                    failure ??= error;
+                }
             }
-            catch (ManagementException error) { failure ??= error; }
-            catch (COMException error) { failure ??= error; }
         }
+        catch (Exception error) when (error is ManagementException or COMException or UnauthorizedAccessException)
+        {
+            failure ??= error;
+        }
+
+        // A driver can return before the new brightness is visible to WMI.
+        try
+        {
+            Stopwatch readback = Stopwatch.StartNew();
+            while (pendingRestore.Count > 0)
+            {
+                foreach ((string name, byte current) in ReadBrightness())
+                    if (pendingRestore.TryGetValue(name, out byte original) && current == original)
+                        pendingRestore.Remove(name);
+
+                if (pendingRestore.Count == 0 || !waitForReadback || readback.ElapsedMilliseconds >= 1000) break;
+                Thread.Sleep(100);
+            }
+        }
+        catch (Exception error) when (error is ManagementException or COMException or UnauthorizedAccessException)
+        {
+            failure ??= error;
+        }
+
         if (pendingRestore.Count > 0) throw new InvalidOperationException("未能恢复已调暗显示器的亮度。", failure);
     }
 

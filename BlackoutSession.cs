@@ -44,11 +44,19 @@ internal sealed class BlackoutSession : IDisposable
             NativeMethods.SetThreadExecutionState(
                 NativeMethods.ES_CONTINUOUS | NativeMethods.ES_SYSTEM_REQUIRED | NativeMethods.ES_DISPLAY_REQUIRED);
 
+            Task previousRestore = Restoration;
+            _dimming = previousRestore;
             _dimmingCancellation = new CancellationTokenSource();
             _windowOrder.Start();
             CancellationToken token = _dimmingCancellation.Token;
-            _dimming = Task.Run(() => _applyBrightness(token));
-            _ = ObserveDimmingAsync(_dimming, token);
+            _dimming = Task.Run(async () =>
+            {
+                // Driver calls are serialized independently of the overlay's lifetime.
+                try { await previousRestore.ConfigureAwait(false); }
+                catch (Exception) { }
+                token.ThrowIfCancellationRequested();
+                _applyBrightness(token);
+            });
         }
         catch
         {
@@ -164,15 +172,6 @@ internal sealed class BlackoutSession : IDisposable
         {
             if (_dimmingCancellation == session) _dismiss();
         });
-    }
-
-    private async Task ObserveDimmingAsync(Task dimming, CancellationToken token)
-    {
-        try { await dimming; }
-        catch (Exception error)
-        {
-            if (!token.IsCancellationRequested && IsActive) Fail(error);
-        }
     }
 
     private void Fail(Exception error)
