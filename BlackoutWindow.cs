@@ -53,6 +53,13 @@ internal sealed class BlackoutWindow : NativeWindow, IDisposable
             throw new Win32Exception(Marshal.GetLastWin32Error(), "无法显示或调整黑幕窗口。");
     }
 
+    public void ReassertTopmost()
+    {
+        if (Handle == IntPtr.Zero) return;
+        NativeMethods.SetWindowPos(Handle, new IntPtr(NativeMethods.HWND_TOPMOST), 0, 0, 0, 0,
+            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE);
+    }
+
     protected override void WndProc(ref Message message)
     {
         switch (message.Msg)

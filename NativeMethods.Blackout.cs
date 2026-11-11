@@ -17,6 +17,11 @@ internal static partial class NativeMethods
     internal const int WS_POPUP = unchecked((int)0x80000000);
     internal const int WS_EX_TOPMOST = 0x00000008;
     internal const int WS_EX_TOOLWINDOW = 0x00000080;
+    internal const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    internal const uint EVENT_OBJECT_SHOW = 0x8002;
+    internal const uint EVENT_OBJECT_REORDER = 0x8004;
+    internal const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    internal const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
     internal static readonly IntPtr PerMonitorAwareV2 = new(-4);
     private const int BLACK_BRUSH = 4;
 
@@ -53,6 +58,15 @@ internal static partial class NativeMethods
     }
 
     private delegate bool MonitorCallback(IntPtr monitor, IntPtr hdc, IntPtr bounds, IntPtr data);
+    internal delegate void WinEventCallback(IntPtr hook, uint eventType, IntPtr window,
+        int objectId, int childId, uint eventThread, uint eventTime);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr SetWinEventHook(uint firstEvent, uint lastEvent, IntPtr module,
+        WinEventCallback callback, uint process, uint thread, uint flags);
+
+    [DllImport("user32.dll")]
+    internal static extern bool UnhookWinEvent(IntPtr hook);
 
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);

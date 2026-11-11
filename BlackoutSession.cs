@@ -10,6 +10,7 @@ internal sealed class BlackoutSession : IDisposable
     private readonly Action _restoreBrightness;
     private readonly Action _dismiss;
     private readonly Action<string> _reportFailure;
+    private readonly BlackoutWindowOrder _windowOrder;
     private Dictionary<string, BlackoutWindow> _overlays = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _dimmingCancellation;
     private Task _dimming = Task.CompletedTask;
@@ -26,6 +27,7 @@ internal sealed class BlackoutSession : IDisposable
         _restoreBrightness = restoreBrightness;
         _dismiss = dismiss;
         _reportFailure = reportFailure;
+        _windowOrder = new BlackoutWindowOrder(owner, ReassertTopmost);
     }
 
     public bool IsActive => _dimmingCancellation is not null;
@@ -43,6 +45,7 @@ internal sealed class BlackoutSession : IDisposable
                 NativeMethods.ES_CONTINUOUS | NativeMethods.ES_SYSTEM_REQUIRED | NativeMethods.ES_DISPLAY_REQUIRED);
 
             _dimmingCancellation = new CancellationTokenSource();
+            _windowOrder.Start();
             CancellationToken token = _dimmingCancellation.Token;
             _dimming = Task.Run(() => _applyBrightness(token));
             _ = ObserveDimmingAsync(_dimming, token);
@@ -56,6 +59,7 @@ internal sealed class BlackoutSession : IDisposable
 
     public void Stop()
     {
+        _windowOrder.Stop();
         CancellationTokenSource? cancellation = _dimmingCancellation;
         _dimmingCancellation = null;
         if (cancellation is not null)
@@ -89,6 +93,11 @@ internal sealed class BlackoutSession : IDisposable
         foreach (BlackoutWindow overlay in _overlays.Values) overlay.Dispose();
         _overlays.Clear();
         NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS);
+    }
+
+    private void ReassertTopmost()
+    {
+        foreach (BlackoutWindow overlay in _overlays.Values) overlay.ReassertTopmost();
     }
 
     public void RequestLayoutRefresh()
@@ -170,5 +179,9 @@ internal sealed class BlackoutSession : IDisposable
         _reportFailure(error.Message);
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        Stop();
+        _windowOrder.Dispose();
+    }
 }

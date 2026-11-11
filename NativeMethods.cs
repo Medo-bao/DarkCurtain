@@ -20,6 +20,7 @@ internal static partial class NativeMethods
     internal const uint SWP_NOMOVE = 0x0002;
     internal const uint SWP_NOACTIVATE = 0x0010;
     internal const uint SWP_SHOWWINDOW = 0x0040;
+    private const uint DWMWA_EXCLUDED_FROM_PEEK = 12;
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern IntPtr FindWindow(string? className, string windowName);
@@ -58,6 +59,9 @@ internal static partial class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, uint attribute, in int value, uint size);
+
     internal static void ConfigureBlackoutWindow(IntPtr window)
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
@@ -68,6 +72,11 @@ internal static partial class NativeMethods
 
         if (!SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE))
             throw new Win32Exception(Marshal.GetLastWin32Error(), "无法将黑幕窗口从屏幕捕获中排除。");
+
+        int excludedFromPeek = 1;
+        int result = DwmSetWindowAttribute(window, DWMWA_EXCLUDED_FROM_PEEK, in excludedFromPeek, sizeof(int));
+        if (result < 0)
+            throw new COMException("无法让黑幕在 Windows 桌面预览时保持不透明。", result);
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
