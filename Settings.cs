@@ -6,6 +6,7 @@ namespace ScreenBlank;
 internal sealed class Settings
 {
     public bool MonitorPowerOff { get; set; } = false;
+    public bool DoubleClickToUnblank { get; set; }
     public bool StartToTray { get; set; } = false;
     public bool CloseExits { get; set; } = false;
     public bool AutoStart { get; set; } = false;

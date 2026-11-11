@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 
 namespace ScreenBlank;
@@ -10,6 +11,11 @@ internal static partial class NativeMethods
     internal const int HWND_BROADCAST = 0xFFFF;
     internal const int WM_HOTKEY = 0x0312;
     internal const int HWND_TOPMOST = -1;
+    internal const int WS_EX_TRANSPARENT = 0x00000020;
+    internal const int WS_EX_LAYERED = 0x00080000;
+    internal const int WS_EX_NOACTIVATE = 0x08000000;
+    private const uint LWA_ALPHA = 0x00000002;
+    private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
     internal const uint SWP_NOSIZE = 0x0001;
     internal const uint SWP_NOMOVE = 0x0002;
     internal const uint SWP_NOACTIVATE = 0x0010;
@@ -45,6 +51,24 @@ internal static partial class NativeMethods
         int cx,
         int cy,
         uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetLayeredWindowAttributes(IntPtr window, uint colorKey, byte alpha, uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
+
+    internal static void ConfigureBlackoutWindow(IntPtr window)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+            throw new PlatformNotSupportedException("黑幕抓屏排除需要 Windows 10 2004 或更新版本。");
+
+        if (!SetLayeredWindowAttributes(window, 0, byte.MaxValue, LWA_ALPHA))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "无法设置黑幕窗口的不透明度。");
+
+        if (!SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "无法将黑幕窗口从屏幕捕获中排除。");
+    }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     internal static extern IntPtr SetThreadExecutionState(IntPtr esFlags);

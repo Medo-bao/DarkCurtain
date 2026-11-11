@@ -3,6 +3,7 @@ namespace ScreenBlank;
 internal sealed class SettingsForm : Form
 {
     private readonly CheckBox _monitorPowerBox;
+    private readonly CheckBox _doubleClickToUnblankBox;
     private readonly CheckBox _closeExitsBox;
     private readonly CheckBox _startTrayBox;
     private readonly CheckBox _autoStartBox;
@@ -55,14 +56,18 @@ internal sealed class SettingsForm : Form
         layout.Controls.Add(title);
         layout.Controls.Add(UiTheme.Label("常规", true));
         _monitorPowerBox = Option("关闭显示器电源", settings.MonitorPowerOff);
+        _doubleClickToUnblankBox = Option("双击黑幕解除", settings.DoubleClickToUnblank);
+        _doubleClickToUnblankBox.Enabled = !_monitorPowerBox.Checked;
+        _monitorPowerBox.CheckedChanged += (_, _) => _doubleClickToUnblankBox.Enabled = !_monitorPowerBox.Checked;
         _startTrayBox = Option("启动时最小化到托盘", settings.StartToTray);
         _autoStartBox = Option("开机时自动启动", settings.AutoStart);
         _closeExitsBox = Option("关闭窗口时直接退出", settings.CloseExits);
         layout.Controls.Add(_monitorPowerBox);
+        layout.Controls.Add(_doubleClickToUnblankBox);
         layout.Controls.Add(_startTrayBox);
         layout.Controls.Add(_autoStartBox);
         layout.Controls.Add(_closeExitsBox);
-        Label blankingNotice = UiTheme.Label("息屏快捷键：Ctrl+Alt+B\n退出息屏：再次按 Ctrl+Alt+B，或双击黑幕。");
+        Label blankingNotice = UiTheme.Label("按 Ctrl+Alt+B 开启或解除息屏。\n双击选项关闭时，鼠标可操作黑幕后方窗口。\n开启后，黑幕接收鼠标点击，左键双击解除。设置在下次开启黑幕时生效。");
         blankingNotice.Font = new Font(Font.FontFamily, 8.5F);
         layout.Controls.Add(blankingNotice);
         layout.SizeChanged += (_, _) => blankingNotice.MaximumSize =
@@ -220,6 +225,7 @@ internal sealed class SettingsForm : Form
     }
 
     public bool MonitorPowerOff => _monitorPowerBox.Checked;
+    public bool DoubleClickToUnblank => _doubleClickToUnblankBox.Checked;
     public bool CloseExits => _closeExitsBox.Checked;
     public bool StartToTray => _startTrayBox.Checked;
     public bool AutoStart => _autoStartBox.Checked;

@@ -3,12 +3,14 @@ namespace ScreenBlank;
 internal sealed class BlankOverlay : Form
 {
     public event Action? DoubleClicked;
+    private readonly bool _doubleClickToUnblank;
     private DateTime _lastLeftDown = DateTime.MinValue;
     private Point _lastLeftDownLocation;
     private Cursor? _ownedCursor;
 
-    public BlankOverlay(Rectangle bounds)
+    public BlankOverlay(Rectangle bounds, bool doubleClickToUnblank = false)
     {
+        _doubleClickToUnblank = doubleClickToUnblank;
         BackColor = Color.Black;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -17,7 +19,13 @@ internal sealed class BlankOverlay : Form
         TopMost = true;
         _ownedCursor = BlankCursor.Create();
         Cursor = _ownedCursor;
-        MouseDown += BlankOverlay_MouseDown;
+        if (doubleClickToUnblank) MouseDown += BlankOverlay_MouseDown;
+    }
+
+    public void Prepare(Form owner)
+    {
+        Owner = owner;
+        NativeMethods.ConfigureBlackoutWindow(Handle);
     }
 
     private void BlankOverlay_MouseDown(object? sender, MouseEventArgs e)
@@ -59,7 +67,8 @@ internal sealed class BlankOverlay : Form
         get
         {
             CreateParams cp = base.CreateParams;
-            cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+            cp.ExStyle |= NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_LAYERED;
+            if (!_doubleClickToUnblank) cp.ExStyle |= NativeMethods.WS_EX_TRANSPARENT;
             return cp;
         }
     }

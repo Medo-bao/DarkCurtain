@@ -31,6 +31,7 @@ internal sealed class MainForm : Form
     private readonly TimeSpan _restoreTimeout;
     private readonly Action<int> _setDisplayPower;
     private bool _monitorPowerBlanked;
+    private bool _hotkeyRegistered;
     private CancellationTokenSource? _dimmingCancellation;
     private Task _displayApply = Task.CompletedTask;
     private Task _displayRestore = Task.CompletedTask;
@@ -147,17 +148,14 @@ internal sealed class MainForm : Form
 
         SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
 
-        RegisterHotkey();
+        _hotkeyRegistered = RegisterHotkey();
     }
 
-    private void RegisterHotkey()
+    private bool RegisterHotkey()
     {
-        if (NativeMethods.RegisterHotKey(Handle, HotkeyId, ModControl | ModAlt | ModNoRepeat, VkB))
-        {
-            return;
-        }
-
-        _tips.SetToolTip(_blankButton, "快捷键注册失败，可使用此按钮息屏");
+        bool registered = NativeMethods.RegisterHotKey(Handle, HotkeyId, ModControl | ModAlt | ModNoRepeat, VkB);
+        _tips.SetToolTip(_blankButton, registered ? null : "Ctrl+Alt+B 注册失败");
+        return registered;
     }
 
     protected override void WndProc(ref Message m)
@@ -244,6 +242,7 @@ internal sealed class MainForm : Form
             if (saveRequested)
             {
                 _settings.MonitorPowerOff = form.MonitorPowerOff;
+                _settings.DoubleClickToUnblank = form.DoubleClickToUnblank;
                 _settings.StartToTray = form.StartToTray;
                 _settings.CloseExits = form.CloseExits;
                 _settings.AutoStart = form.AutoStart;
@@ -311,6 +310,17 @@ internal sealed class MainForm : Form
             return;
         }
 
+        bool doubleClickToUnblank = _settings.DoubleClickToUnblank;
+        if (!_settings.MonitorPowerOff && !doubleClickToUnblank && !_hotkeyRegistered)
+        {
+            _hotkeyRegistered = RegisterHotkey();
+            if (!_hotkeyRegistered)
+            {
+                ShowBlankingError("无法注册 Ctrl+Alt+B。请释放该快捷键，或启用双击黑幕解除。");
+                return;
+            }
+        }
+
         _blanked = true;
         _monitorPowerBlanked = _settings.MonitorPowerOff;
         _dimmingCancellation?.Dispose();
@@ -332,18 +342,21 @@ internal sealed class MainForm : Form
                 }
                 return;
             }
+            foreach (Screen screen in Screen.AllScreens)
+            {
+                BlankOverlay overlay = new(screen.Bounds, doubleClickToUnblank);
+                _overlays.Add(overlay);
+                overlay.DoubleClicked += Unblank;
+                overlay.Prepare(this);
+            }
+            if (_overlays.Count == 0) throw new InvalidOperationException("未找到活动显示器。");
+
             HideSystemCursor();
             _cursorHidden = true;
             NativeMethods.SetThreadExecutionState(
                 NativeMethods.ES_CONTINUOUS | NativeMethods.ES_SYSTEM_REQUIRED | NativeMethods.ES_DISPLAY_REQUIRED);
 
-            foreach (Screen screen in Screen.AllScreens)
-            {
-                BlankOverlay overlay = new(screen.Bounds);
-                overlay.DoubleClicked += Unblank;
-                _overlays.Add(overlay);
-                overlay.Show(this);
-            }
+            foreach (BlankOverlay overlay in _overlays) overlay.Show();
 
             EnsureOverlaysOnTop();
             _overlayTimer.Start();
@@ -352,10 +365,21 @@ internal sealed class MainForm : Form
             await _displayApply;
             if (token.IsCancellationRequested || !_blanked || _exiting || IsDisposed) return;
         }
-        catch (Exception)
+        catch (Exception error)
         {
-            if (!token.IsCancellationRequested && !IsDisposed && _blanked) Unblank();
+            if (!token.IsCancellationRequested && !IsDisposed && _blanked)
+            {
+                Unblank();
+                ShowBlankingError(error.Message);
+            }
         }
+    }
+
+    private void ShowBlankingError(string message)
+    {
+        if (_exiting || IsDisposed) return;
+        _tips.SetToolTip(_blankButton, message);
+        _trayIcon.ShowBalloonTip(4500, "黑幕未开启", message, ToolTipIcon.Warning);
     }
 
     private void Unblank()
