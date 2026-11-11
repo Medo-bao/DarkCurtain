@@ -78,28 +78,6 @@ internal static partial class NativeMethods
     internal static readonly IntPtr ES_DISPLAY_REQUIRED = new(0x00000002);
 
     [DllImport("user32.dll")]
-    internal static extern int ShowCursor(bool bShow);
-
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct ICONINFO
-    {
-        public bool fIcon;
-        public int xHotspot;
-        public int yHotspot;
-        public IntPtr hbmMask;
-        public IntPtr hbmColor;
-    }
-
-    [DllImport("user32.dll")]
-    internal static extern IntPtr CreateIconIndirect(ref ICONINFO iconInfo);
-
-    [DllImport("user32.dll")]
-    internal static extern bool DestroyCursor(IntPtr cursor);
-
-    [DllImport("gdi32.dll")]
-    internal static extern bool DeleteObject(IntPtr hObject);
-
-    [DllImport("user32.dll")]
     internal static extern IntPtr GetWindowDC(IntPtr hWnd);
 
     [DllImport("user32.dll")]

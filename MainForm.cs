@@ -22,29 +22,21 @@ internal sealed class MainForm : Form
     private readonly ToolTip _tips = new();
     private readonly ShutdownSchedule _shutdown;
     private readonly System.Windows.Forms.Timer _shutdownTimer;
-    private readonly List<BlankOverlay> _overlays = [];
-    private readonly System.Windows.Forms.Timer _overlayTimer;
+    private readonly BlackoutSession _blackout;
     private readonly DragSmooth _dragSmooth;
-    private readonly GammaDim _gammaDim = new();
-    private readonly Action _restoreBrightness;
-    private readonly Action<CancellationToken> _applyBrightness;
     private readonly TimeSpan _restoreTimeout;
     private readonly Action<int> _setDisplayPower;
     private bool _monitorPowerBlanked;
     private bool _hotkeyRegistered;
-    private CancellationTokenSource? _dimmingCancellation;
-    private Task _displayApply = Task.CompletedTask;
-    private Task _displayRestore = Task.CompletedTask;
     private bool _waitingForRestore;
     private bool _restoreWaitFinished;
-    private bool _blanked;
-    private bool _cursorHidden;
     private bool _exiting;
     private bool _cleanupDone;
     private bool _memoryDisposed;
     private bool _initialVisibilityHandled;
     private bool _restoringWindow;
     private SettingsForm? _settingsForm;
+    private bool IsBlanked => _monitorPowerBlanked || _blackout.IsActive;
 
     public MainForm(Settings settings, Action? restoreBrightness = null, Func<Task>? requestShutdown = null,
         Action<CancellationToken>? applyBrightness = null, TimeSpan? restoreTimeout = null,
@@ -52,8 +44,13 @@ internal sealed class MainForm : Form
     {
         _settings = settings;
         _memoryCleaner = memoryCleaner ?? new MemoryCleaner();
-        _restoreBrightness = restoreBrightness ?? _gammaDim.Restore;
-        _applyBrightness = applyBrightness ?? _gammaDim.Apply;
+        GammaDim dimming = new();
+        _blackout = new BlackoutSession(this, applyBrightness ?? dimming.Apply, restoreBrightness ?? dimming.Restore,
+            Unblank, message =>
+            {
+                UpdateStatus();
+                ShowBlankingError(message);
+            });
         _restoreTimeout = restoreTimeout ?? TimeSpan.FromSeconds(3);
         _setDisplayPower = setDisplayPower ?? NativeMethods.SetDisplayPower;
         _dragSmooth = new DragSmooth(this);
@@ -142,9 +139,6 @@ internal sealed class MainForm : Form
         _trayIcon.DoubleClick += (_, _) => ShowMainWindow();
         _memoryCleaner.Changed += RefreshMemory;
         RefreshMemory();
-
-        _overlayTimer = new System.Windows.Forms.Timer { Interval = 250 };
-        _overlayTimer.Tick += (_, _) => EnsureOverlaysOnTop();
 
         SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
 
@@ -293,7 +287,7 @@ internal sealed class MainForm : Form
 
     private void ToggleBlank()
     {
-        if (_blanked)
+        if (IsBlanked)
         {
             Unblank();
         }
@@ -303,15 +297,25 @@ internal sealed class MainForm : Form
         }
     }
 
-    private async void Blank()
+    private void Blank()
     {
-        if (_blanked || (!_settings.MonitorPowerOff && !_displayRestore.IsCompleted) || _shutdown.IsExecuting || _exiting)
+        bool monitorPowerOff = _settings.MonitorPowerOff;
+        if (IsBlanked || (!monitorPowerOff && !_blackout.Restoration.IsCompleted) || _shutdown.IsExecuting || _exiting)
         {
             return;
         }
 
+        if (monitorPowerOff)
+        {
+            NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS | NativeMethods.ES_SYSTEM_REQUIRED);
+            _monitorPowerBlanked = TrySetDisplayPower(2);
+            if (!_monitorPowerBlanked) NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS);
+            UpdateStatus();
+            return;
+        }
+
         bool doubleClickToUnblank = _settings.DoubleClickToUnblank;
-        if (!_settings.MonitorPowerOff && !doubleClickToUnblank && !_hotkeyRegistered)
+        if (!doubleClickToUnblank && !_hotkeyRegistered)
         {
             _hotkeyRegistered = RegisterHotkey();
             if (!_hotkeyRegistered)
@@ -321,98 +325,36 @@ internal sealed class MainForm : Form
             }
         }
 
-        _blanked = true;
-        _monitorPowerBlanked = _settings.MonitorPowerOff;
-        _dimmingCancellation?.Dispose();
-        _dimmingCancellation = new CancellationTokenSource();
-        CancellationToken token = _dimmingCancellation.Token;
         try
         {
-            UpdateStatus();
-            if (_monitorPowerBlanked)
-            {
-                NativeMethods.SetThreadExecutionState(
-                    NativeMethods.ES_CONTINUOUS | NativeMethods.ES_SYSTEM_REQUIRED);
-                if (!TrySetDisplayPower(2))
-                {
-                    _blanked = false;
-                    _monitorPowerBlanked = false;
-                    UpdateStatus();
-                    NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS);
-                }
-                return;
-            }
-            foreach (Screen screen in Screen.AllScreens)
-            {
-                BlankOverlay overlay = new(screen.Bounds, doubleClickToUnblank);
-                _overlays.Add(overlay);
-                overlay.DoubleClicked += Unblank;
-                overlay.Prepare(this);
-            }
-            if (_overlays.Count == 0) throw new InvalidOperationException("未找到活动显示器。");
-
-            HideSystemCursor();
-            _cursorHidden = true;
-            NativeMethods.SetThreadExecutionState(
-                NativeMethods.ES_CONTINUOUS | NativeMethods.ES_SYSTEM_REQUIRED | NativeMethods.ES_DISPLAY_REQUIRED);
-
-            foreach (BlankOverlay overlay in _overlays) overlay.Show();
-
-            EnsureOverlaysOnTop();
-            _overlayTimer.Start();
-            if (token.IsCancellationRequested) return;
-            _displayApply = Task.Run(() => _applyBrightness(token));
-            await _displayApply;
-            if (token.IsCancellationRequested || !_blanked || _exiting || IsDisposed) return;
+            _blackout.Start(doubleClickToUnblank);
         }
         catch (Exception error)
         {
-            if (!token.IsCancellationRequested && !IsDisposed && _blanked)
-            {
-                Unblank();
-                ShowBlankingError(error.Message);
-            }
+            ShowBlankingError(error.Message);
         }
+        UpdateStatus();
     }
 
     private void ShowBlankingError(string message)
     {
         if (_exiting || IsDisposed) return;
         _tips.SetToolTip(_blankButton, message);
-        _trayIcon.ShowBalloonTip(4500, "黑幕未开启", message, ToolTipIcon.Warning);
+        _trayIcon.ShowBalloonTip(4500, "黑幕操作失败", message, ToolTipIcon.Warning);
     }
 
     private void Unblank()
     {
-        if (!_blanked)
-        {
-            return;
-        }
-
-        // Keep the active mode on failure so the same hotkey can retry waking it.
-        if (_monitorPowerBlanked && !TrySetDisplayPower(NativeMethods.MonitorPowerOn) && !_exiting) return;
-        _blanked = false;
-        UpdateStatus();
-        if (_cursorHidden)
-        {
-            RestoreSystemCursor();
-            _cursorHidden = false;
-        }
-        _overlayTimer.Stop();
+        if (!IsBlanked) return;
         if (_monitorPowerBlanked)
         {
+            // Preserve the active power-off state so the hotkey can retry a failed wake.
+            if (!TrySetDisplayPower(NativeMethods.MonitorPowerOn) && !_exiting) return;
             _monitorPowerBlanked = false;
+            NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS);
         }
-        else StartDisplayRestore();
-
-        foreach (BlankOverlay overlay in _overlays)
-        {
-            overlay.Close();
-            overlay.Dispose();
-        }
-        _overlays.Clear();
-
-        NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS);
+        else _blackout.Stop();
+        UpdateStatus();
     }
 
     private bool TrySetDisplayPower(int state)
@@ -429,45 +371,9 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void EnsureOverlaysOnTop()
-    {
-        if (!_blanked)
-        {
-            return;
-        }
-
-        foreach (BlankOverlay overlay in _overlays)
-        {
-            if (!overlay.IsDisposed && overlay.IsHandleCreated)
-            {
-                NativeMethods.SetWindowPos(
-                    overlay.Handle,
-                    new IntPtr(NativeMethods.HWND_TOPMOST),
-                    0, 0, 0, 0,
-                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
-                    NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
-            }
-        }
-    }
-
-    private void StartDisplayRestore()
-    {
-        _dimmingCancellation?.Cancel();
-        Task applying = _displayApply;
-        // A timed-out driver call cannot be killed; serialize its eventual restoration.
-        _displayRestore = Task.Run(async () =>
-        {
-            try { await applying; }
-            catch (Exception) { }
-            _restoreBrightness();
-        });
-        _ = _displayRestore.ContinueWith(task => { _ = task.Exception; },
-            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
-    }
-
     private async Task WaitForDisplayRestoreAsync()
     {
-        try { await _displayRestore.WaitAsync(_restoreTimeout); }
+        try { await _blackout.Restoration.WaitAsync(_restoreTimeout); }
         catch (Exception)
         {
             if (!IsDisposed && !_exiting)
@@ -477,14 +383,7 @@ internal sealed class MainForm : Form
 
     private void SystemEvents_SessionSwitch(object sender, SessionSwitchEventArgs e)
     {
-        if (e.Reason == SessionSwitchReason.SessionUnlock && _blanked && !_monitorPowerBlanked)
-        {
-            foreach (BlankOverlay overlay in _overlays)
-            {
-                overlay.BringToFront();
-            }
-            EnsureOverlaysOnTop();
-        }
+        if (e.Reason == SessionSwitchReason.SessionUnlock) _blackout.RequestLayoutRefresh();
     }
 
     private void Exit()
@@ -506,9 +405,9 @@ internal sealed class MainForm : Form
         if (!e.Cancel)
         {
             _exiting = true;
-            if (_blanked) Unblank();
+            if (IsBlanked) Unblank();
             // Let the message loop run while WMI/drivers restore the display.
-            if (!_restoreWaitFinished && !_displayRestore.IsCompleted && e.CloseReason != CloseReason.WindowsShutDown)
+            if (!_restoreWaitFinished && !_blackout.Restoration.IsCompleted && e.CloseReason != CloseReason.WindowsShutDown)
             {
                 e.Cancel = true;
                 if (_waitingForRestore) return;
@@ -534,7 +433,7 @@ internal sealed class MainForm : Form
         _memoryCancellation.Cancel();
         _shutdownTimer.Stop();
         _shutdown.Cancel();
-        if (_blanked)
+        if (IsBlanked)
         {
             Unblank();
         }
@@ -545,31 +444,9 @@ internal sealed class MainForm : Form
         _trayIcon.Dispose();
     }
 
-    private void HideSystemCursor()
-    {
-        for (int i = 0; i < 16; i++)
-        {
-            if (NativeMethods.ShowCursor(false) < 0)
-            {
-                break;
-            }
-        }
-    }
-
-    private void RestoreSystemCursor()
-    {
-        for (int i = 0; i < 16; i++)
-        {
-            if (NativeMethods.ShowCursor(true) >= 0)
-            {
-                break;
-            }
-        }
-    }
-
     private void UpdateStatus()
     {
-        _blankButton.Text = _blanked ? "解除息屏" : "开始息屏";
+        _blankButton.Text = IsBlanked ? "解除息屏" : "开始息屏";
     }
 
     protected override void Dispose(bool disposing)
@@ -583,13 +460,11 @@ internal sealed class MainForm : Form
                 _memoryCancellation.Dispose();
                 _memoryDisposed = true;
             }
-            _dimmingCancellation?.Cancel();
-            _dimmingCancellation?.Dispose();
-            _dimmingCancellation = null;
+            SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch;
+            _blackout.Dispose();
             _tips.Dispose();
             _shutdownTimer.Dispose();
             _shutdown.Cancel();
-            _overlayTimer.Dispose();
             _trayIcon.Dispose();
         }
         base.Dispose(disposing);
@@ -732,30 +607,5 @@ internal static class IconFactory
         }
 
         return Icon.FromHandle(bmp.GetHicon());
-    }
-}
-
-internal static class BlankCursor
-{
-    public static Cursor Create()
-    {
-        using Bitmap mask = new(1, 1);
-        using (Graphics g = Graphics.FromImage(mask))
-        {
-            g.Clear(Color.White);
-        }
-
-        NativeMethods.ICONINFO info = new()
-        {
-            fIcon = false,
-            xHotspot = 0,
-            yHotspot = 0,
-            hbmMask = mask.GetHbitmap(),
-            hbmColor = IntPtr.Zero
-        };
-
-        IntPtr cursorHandle = NativeMethods.CreateIconIndirect(ref info);
-        NativeMethods.DeleteObject(info.hbmMask);
-        return new Cursor(cursorHandle);
     }
 }
